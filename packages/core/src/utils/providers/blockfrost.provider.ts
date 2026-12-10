@@ -31,6 +31,12 @@ export interface BlockfrostProviderConfig {
 	baseURL?: string
 
 	/**
+	 * Override the default auth headers (`project_id`).
+	 * @description When provided, these headers replace the default `project_id` header.
+	 */
+	headers?: Record<string, string>
+
+	/**
 	 * Caching options
 	 * @description Options for caching responses to reduce the number of API calls.
 	 * @default { enabled: false, maxSize: 100, ttl: 300000 } (5 minutes)
@@ -58,7 +64,7 @@ export class BlockfrostProvider extends BaseWalletProvider {
 	public fetcher: IFetcher
 	public submitter: ISubmitter
 
-	private readonly _axiosInstance: AxiosInstance
+	protected readonly _axiosInstance: AxiosInstance
 	private readonly _network: BlockfrostSupportedNetworks
 	private readonly _projectId: string
 	private readonly _cachingOptions = { enabled: false, maxSize: 100, ttl: 5 * 60 * 1000 } // Default caching options
@@ -76,7 +82,7 @@ export class BlockfrostProvider extends BaseWalletProvider {
 
 		this._axiosInstance = axios.create({
 			baseURL: config.baseURL ?? `https://cardano-${this._network}.blockfrost.io/api/v${config.apiVersion ?? 0}`,
-			headers: {
+			headers: config.headers ?? {
 				project_id: this._projectId
 			},
 			timeout: 10000
@@ -149,7 +155,7 @@ export class BlockfrostProvider extends BaseWalletProvider {
 		}
 	}
 
-	private toUTxO(response: UtxoResponse): UTxO[] {
+	protected toUTxO(response: UtxoResponse): UTxO[] {
 		return response.map(utxo => ({
 			input: {
 				txHash: utxo.tx_hash,
