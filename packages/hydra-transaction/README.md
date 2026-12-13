@@ -51,10 +51,48 @@ For high-volume workloads, reuse one builder with `reset()` between transactions
 - **Outputs** — `txOut()` / `addOutput()`, multi-asset, inline datums
 - **Mint & burn** — `mint()`, `mintingScript()`, `mintRedeemerValue()`
 - **Plutus V1/V2/V3** — script inputs, datum hashes, inline datums, redeemers, collateral, reference inputs
+- **Reference scripts (CIP-33)** — `spendingTxInReference()`, `mintTxInReference()`, `withdrawalTxInReference()`; deploy with `txOutReferenceScript()`
 - **Staking** — `registerStake()`, `deregisterStake()`, `delegateStake()`, `withdrawal()`
+- **Script withdrawals** — `withdrawalScript()` / `withdrawalTxInReference()` + `withdrawalRedeemerValue()`, including withdraw-zero
 - **Metadata & validity** — `metadataValue()`, `invalidBefore()`, `invalidAfter()`
 - **Fees** — computed from protocol parameters, or pinned with `setFee()` / `setMinFee()`
 - **Script budgets** — pass an `evaluator` and `complete()` rebuilds with real `exUnits` so the fee is accurate (omit it for Hydra, which has no on-chain evaluation)
+
+## 🔁 Withdraw-zero and reference scripts
+
+Withdrawing `0` lovelace from a reward address whose credential is a script makes the ledger run that script once per transaction. This **withdraw-zero** pattern splits a large validator into a small core plus logic scripts. Hydra v2.3.0 accepts it without registering the credential; on L1 register the stake credential first.
+
+```ts
+import { buildRedeemer, TxBuilder } from '@hydra-sdk/transaction'
+
+const redeemer = buildRedeemer({ action: 'check' }, { tag: 'REWARD' })
+
+// Script embedded in the transaction (Plutus V1/V2/V3)
+txBuilder.withdrawal(scriptRewardAddress, '0').withdrawalScript(scriptCbor, 'V3').withdrawalRedeemerValue(redeemer)
+
+// Script read from a reference input (CIP-33)
+txBuilder.withdrawal(scriptRewardAddress, '0').withdrawalTxInReference(refTxHash, 0, refUtxo).withdrawalRedeemerValue(redeemer)
+```
+
+Spending and minting work the same way with `spendingTxInReference()` and `mintTxInReference()`. The script hash is checked against the script address, the policy id or the reward credential.
+
+The ledger charges a fee per byte of every reference script, so the builder needs the script size. You never compute it — the third argument takes whichever you have:
+
+| Pass | The builder |
+| --- | --- |
+| the size (`number`) | uses it |
+| `{ scriptCbor }` | counts the script bytes and checks the hash |
+| the reference `UTxO` | same, and takes the version from `output.scriptRef` |
+| nothing | resolves the UTxO in `complete()` through `fetcher.fetchUTxOsByRef` |
+
+```ts
+new TxBuilder({ fetcher: provider.fetcher }) // Blockfrost, Demeter or Ogmios provider on L1
+new TxBuilder({ isHydra: true, params, fetcher: bridge.asFetcher() }) // the head snapshot
+```
+
+Without any of these, `complete()` throws and says what to pass rather than guessing a size that would fail with `FeeTooSmall`. With an `evaluator`, the real `REWARD` budget is written back into the redeemer.
+
+> Since v1.3.0, `withdrawal()` keeps every call and throws on an invalid reward address, a bad amount or a duplicate address. Earlier versions kept only the last withdrawal and dropped invalid ones silently.
 
 ## 📚 Documentation
 
