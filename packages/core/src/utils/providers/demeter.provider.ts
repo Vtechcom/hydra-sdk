@@ -95,11 +95,7 @@ export class DemeterProvider extends BlockfrostProvider {
 					const res = await this._axiosInstance.get(url, { params: { page, count: PAGE_SIZE, order: 'asc' } })
 					if (res.status === 404) return page === 1 ? [] : result
 					if (res.status !== 200) {
-						throw new ProviderHttpError(
-							`fetchAddressUTxOs failed (${res.status})`,
-							res.status,
-							stringifyBody(res.data)
-						)
+						throw new ProviderHttpError(`fetchAddressUTxOs failed (${res.status})`, res.status, stringifyBody(res.data))
 					}
 					data = res.data
 				} catch (error: any) {
@@ -113,7 +109,10 @@ export class DemeterProvider extends BlockfrostProvider {
 				if (data.length < PAGE_SIZE) return result
 			}
 		}
-		return { fetchAddressUTxOs }
+		return {
+			fetchAddressUTxOs,
+			fetchUTxOsByRef: refs => this.resolveOutRefs(refs, (action, error) => this.toHttpError(action, error))
+		}
 	}
 
 	private buildDemeterSubmitter(): ISubmitter {

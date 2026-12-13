@@ -125,6 +125,38 @@ describe('DemeterProvider', () => {
 		})
 	})
 
+	describe('fetcher.fetchUTxOsByRef', () => {
+		it('resolves outputs through /txs/{hash}/utxos', async () => {
+			mockGet.mockResolvedValueOnce({
+				data: { hash: utxo.tx_hash, outputs: [{ ...utxo, collateral: false }] },
+				status: 200
+			})
+
+			const result = await new DemeterProvider(config).fetcher.fetchUTxOsByRef!([{ txHash: utxo.tx_hash, outputIndex: 0 }])
+
+			expect(mockGet).toHaveBeenCalledWith(`/txs/${utxo.tx_hash}/utxos`)
+			expect(result).toHaveLength(1)
+			expect(result[0].output.amount).toEqual(utxo.amount)
+		})
+
+		it('throws ProviderHttpError on failures other than 404', async () => {
+			mockGet.mockRejectedValueOnce({ response: { status: 403, data: { message: 'forbidden' } } })
+
+			const promise = new DemeterProvider(config).fetcher.fetchUTxOsByRef!([{ txHash: utxo.tx_hash, outputIndex: 0 }])
+
+			await expect(promise).rejects.toBeInstanceOf(ProviderHttpError)
+			await expect(promise).rejects.toMatchObject({ status: 403 })
+		})
+
+		it('omits a transaction that returns 404', async () => {
+			mockGet.mockRejectedValueOnce({ response: { status: 404 } })
+
+			expect(
+				await new DemeterProvider(config).fetcher.fetchUTxOsByRef!([{ txHash: utxo.tx_hash, outputIndex: 0 }])
+			).toEqual([])
+		})
+	})
+
 	describe('submitter.submitTx', () => {
 		it('returns the tx hash and sends CBOR', async () => {
 			mockPost.mockResolvedValueOnce({ data: 'f7867871', status: 200 })

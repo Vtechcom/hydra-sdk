@@ -1,6 +1,6 @@
 import axios, { AxiosInstance } from 'axios'
 import { Asset, ScriptRef, UTxO } from '../../types/cardano'
-import { IFetcher } from '../../types/wallet/fetcher'
+import { IFetcher, OutRef } from '../../types/wallet/fetcher'
 import { ISubmitter } from '../../types/wallet/submitter'
 import { BaseWalletProvider } from './base'
 import { Serializer } from '../..'
@@ -128,8 +128,21 @@ export class OgmiosProvider extends BaseWalletProvider {
 				return []
 			}
 		}
+		/**
+		 * Ogmios only knows the current UTxO set, so spent outputs are omitted.
+		 * Unlike fetchAddressUTxOs, failures throw instead of returning [].
+		 */
+		const fetchUTxOsByRef = async (refs: OutRef[]): Promise<UTxO[]> => {
+			if (!refs.length) return []
+			const response = await this.rpcRequest<{ result?: AddressUtxoResponse; error?: unknown }>('queryLedgerState/utxo', {
+				outputReferences: refs.map(ref => ({ transaction: { id: ref.txHash }, index: ref.outputIndex }))
+			})
+			if (response?.error) throw response.error
+			return this.toUTxO(response.result ?? [])
+		}
 		return {
-			fetchAddressUTxOs
+			fetchAddressUTxOs,
+			fetchUTxOsByRef
 		}
 	}
 
