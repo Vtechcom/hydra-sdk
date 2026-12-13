@@ -21,7 +21,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CardanoWASM } from '@hydra-sdk/cardano-wasm'
 import { AppWallet, NETWORK_ID, PlutusUtils, Resolver, type Protocol, type UTxO } from '@hydra-sdk/core'
-import { TxBuilder } from '@hydra-sdk/transaction'
+import { buildRedeemer, TxBuilder } from '@hydra-sdk/transaction'
 import { HydraBridge, HydraHeadTag, type HydraPayload } from '@hydra-sdk/bridge'
 import { createEvaluator, fromUtxos } from '@hydra-sdk/evaluator'
 import { E2E_MNEMONIC } from '../../../infra/hydra-offline/seed-utxo.mjs'
@@ -230,6 +230,37 @@ describe('e2e: script withdrawals and reference scripts ↔ hydra-node 2.3.0', (
 			)
 			const { body } = await submit(b, 'withdraw-zero embedded')
 			expect(body.withdrawals).toEqual({ [SCRIPT_REWARD_ADDRESS]: '0' })
+		},
+		TIMEOUT
+	)
+
+	it(
+		'runs the withdraw-zero snippet from the docs (Aiken single-wrapped CBOR, buildRedeemer REWARD)',
+		async () => {
+			// As in docs-v2 guides/transactions: compiledCode is single-wrapped, normalized before hashing
+			const logicScriptCbor = ALWAYS_SUCCEEDS_V3.slice(2)
+			const scriptHash = CardanoWASM.PlutusScript.from_hex_with_version(
+				PlutusUtils.normalizePlutusScriptCbor(logicScriptCbor),
+				CardanoWASM.Language.new_plutus_v3()
+			).hash()
+			const scriptRewardAddress = CardanoWASM.RewardAddress.new(0, CardanoWASM.Credential.from_scripthash(scriptHash))
+				.to_address()
+				.to_bech32()
+			expect(scriptRewardAddress).toBe(SCRIPT_REWARD_ADDRESS)
+
+			const redeemer = buildRedeemer({ action: 'check' }, { tag: 'REWARD' })
+			const { collateral, inputs } = walletUtxos()
+			const b = withCollateral(
+				builder()
+					.setInputs(inputs)
+					.withdrawal(scriptRewardAddress, '0')
+					.withdrawalScript(logicScriptCbor, 'V3')
+					.withdrawalRedeemerValue(redeemer)
+					.txOut(walletAddress, [{ unit: 'lovelace', quantity: '2000000' }])
+					.changeAddress(walletAddress),
+				collateral
+			)
+			await submit(b, 'docs snippet withdraw-zero')
 		},
 		TIMEOUT
 	)
