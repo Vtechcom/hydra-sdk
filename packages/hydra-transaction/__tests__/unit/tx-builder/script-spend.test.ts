@@ -202,7 +202,7 @@ describe('script spend — datums and pairing', () => {
 		d.free()
 	})
 
-	it.fails('B5: an input with a redeemer but no txInScript does not take the next input’s script', async () => {
+	it('B5: an input with a redeemer but no txInScript does not take the next input’s script', async () => {
 		const builder = new TxBuilder({ isHydra: true })
 			.txIn(txHash('d'), 0, lovelace(5_000_000), SCRIPT_ADDRESS)
 			.txInEmptyRedeemer() // script expected from elsewhere, none attached
@@ -212,7 +212,7 @@ describe('script spend — datums and pairing', () => {
 			.txInCollateral(txHash('c'), 0, lovelace(5_000_000), ADDRESS)
 			.txOut(ADDRESS, lovelace(10_000_000))
 			.setFee('0')
-		// today the script is paired by position: input d#0 gets b#1's script and b#1 hits a WASM panic
+		// each input carries its own script, so d#0 fails with a clear error instead of borrowing b#1's
 		await expect(builder.complete()).rejects.toThrow(new RegExp(`${txHash('d')}#0`))
 	})
 })

@@ -38,6 +38,55 @@ export const SCRIPT_ADDRESS = withFree(CardanoWASM.ScriptHash.from_hex(ALWAYS_SU
 	)
 )
 
+const LANGUAGES = {
+	V1: () => CardanoWASM.Language.new_plutus_v1(),
+	V2: () => CardanoWASM.Language.new_plutus_v2(),
+	V3: () => CardanoWASM.Language.new_plutus_v3()
+}
+
+/** Hash of ALWAYS_SUCCEEDS_V3's bytes read as the given Plutus version (each version hashes differently). */
+export const alwaysSucceedsHash = (version: 'V1' | 'V2' | 'V3') =>
+	withFree(LANGUAGES[version](), lang =>
+		withFree(CardanoWASM.PlutusScript.from_hex_with_version(ALWAYS_SUCCEEDS_V3, lang), s =>
+			withFree(s.hash(), h => h.to_hex())
+		)
+	)
+
+/** Preprod reward address whose credential is the given script hash. */
+export const scriptRewardAddress = (scriptHash: string) =>
+	withFree(CardanoWASM.ScriptHash.from_hex(scriptHash), hash =>
+		withFree(CardanoWASM.Credential.from_scripthash(hash), cred =>
+			withFree(CardanoWASM.RewardAddress.new(0, cred), reward => withFree(reward.to_address(), a => a.to_bech32()))
+		)
+	)
+
+/** Reward address of ALWAYS_SUCCEEDS_V3 — the withdraw-zero target used across the tests. */
+export const SCRIPT_REWARD_ADDRESS = scriptRewardAddress(ALWAYS_SUCCEEDS_V3_HASH)
+
+/** Size in bytes the ledger counts for ALWAYS_SUCCEEDS_V3 (single-wrapped script bytes). */
+export const ALWAYS_SUCCEEDS_V3_SIZE = 6
+
+/** An integer redeemer with a fixed budget; the integer tells redeemers apart in assertions. */
+export const intRedeemer = (n: number, tag: 'SPEND' | 'MINT' | 'REWARD' = 'REWARD') => {
+	const tags = {
+		SPEND: () => CardanoWASM.RedeemerTag.new_spend(),
+		MINT: () => CardanoWASM.RedeemerTag.new_mint(),
+		REWARD: () => CardanoWASM.RedeemerTag.new_reward()
+	}
+	const t = tags[tag]()
+	const index = CardanoWASM.BigNum.zero()
+	const int = CardanoWASM.BigInt.from_str(String(n))
+	const data = CardanoWASM.PlutusData.new_integer(int)
+	const mem = CardanoWASM.BigNum.from_str('1000')
+	const steps = CardanoWASM.BigNum.from_str('2000')
+	const exUnits = CardanoWASM.ExUnits.new(mem, steps)
+	try {
+		return CardanoWASM.Redeemer.new(t, index, data, exUnits)
+	} finally {
+		;[t, index, int, data, mem, steps, exUnits].forEach(o => o.free())
+	}
+}
+
 export const lovelace = (quantity: string | number | bigint): Asset[] => [
 	{ unit: 'lovelace', quantity: String(quantity) }
 ]

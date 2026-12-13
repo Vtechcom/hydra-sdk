@@ -37,9 +37,8 @@ describe('txInReference', () => {
 		})
 	})
 
-	it.fails('counts reference inputs in the fee of a balanced build', async () => {
-		// today they are added after coin selection fixed the fee, so build_tx rejects the tx with
-		// "Fee is less than the minimum fee"
+	it('counts reference inputs in the fee of a balanced build', async () => {
+		// they are added before coin selection, so the fee it computes covers them
 		await withTx(payment().txInReference(txHash('e'), 0), tx => {
 			expect(tx.body.reference_inputs?.map(ref)).toEqual([`${txHash('e')}#0`])
 			expect(sumInputs(tx, [FUND])).toBe(sumOutputs(tx) + fee(tx))

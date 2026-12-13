@@ -181,7 +181,7 @@ describe('complete() — body fields', () => {
 		})
 	})
 
-	it.fails('keeps every staged withdrawal, not only the last one', async () => {
+	it('keeps every staged withdrawal, not only the last one', async () => {
 		const other = 'stake_test1uzpq2pktpnj54e64kfgjkm8nrptdwfj7s7fvhp40e98qsusd9z7ek'
 		await withTx(payment().withdrawal(REWARD_ADDRESS, '1000000').withdrawal(other, '2000000'), tx => {
 			expect(tx.body.withdrawals).toEqual({ [REWARD_ADDRESS]: '1000000', [other]: '2000000' })

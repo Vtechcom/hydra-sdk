@@ -34,11 +34,14 @@ import {
 	COIN_SELECTION_STRATEGY,
 	PolicyScript,
 	IEvaluator,
-	EvalAction
+	EvalAction,
+	RefScriptInfo,
+	RefScriptSource
 } from '../types'
 import { metadataObjToMetadatum } from '../utils/metadata'
 import { safeStringify } from '../utils/bigint.utils'
 import { emptyRedeemer } from '../utils/redeemer-builder'
+import { parsePlutusScript, refLabel, resolveRefScript, toLanguage } from '../utils/script-source'
 
 export class TxBuilder {
 	protected _protocolParams: Protocol = DEFAULT_PROTOCOL_PARAMETERS
@@ -72,6 +75,10 @@ export class TxBuilder {
 	protected _selectionStrategy: CoinSelectionStrategy = 'LargestFirstMultiAsset'
 
 	// Script context
+	/**
+	 * @deprecated No longer used: each script input keeps its own script. Kept so
+	 * subclasses that read it still compile; always null.
+	 */
 	protected _plutusScripts: CardanoWASM.PlutusScripts | null = null
 
 	/**
@@ -231,19 +238,54 @@ export class TxBuilder {
 			version
 		}
 		const lastInput = this._inputs[this._inputs.length - 1]
-		lastInput.scriptRef = scriptRef
-
-		this._plutusScripts = this._plutusScripts || CardanoWASM.PlutusScripts.new()
-		let language: CardanoWASM.Language
-		if (version === 'V1') {
-			language = CardanoWASM.Language.new_plutus_v1()
-		} else if (version === 'V2') {
-			language = CardanoWASM.Language.new_plutus_v2()
-		} else {
-			language = CardanoWASM.Language.new_plutus_v3()
+		if (lastInput.refScript) {
+			throw new Error('Input already uses a reference script. Use either txInScript() or spendingTxInReference().')
 		}
-		const plutusScript = CardanoWASM.PlutusScript.from_hex_with_version(scriptCbor, language)
-		this._plutusScripts.add(plutusScript)
+		// Parse eagerly so an invalid script fails here rather than in complete()
+		const language = toLanguage(version)
+		try {
+			CardanoWASM.PlutusScript.from_hex_with_version(scriptCbor, language).free()
+		} finally {
+			language.free()
+		}
+		lastInput.scriptRef = scriptRef
+		return this
+	}
+
+	/**
+	 * Spend the last input with a Plutus script stored in a reference input (CIP-33)
+	 * instead of embedding it. The script hash is taken from the input address, so
+	 * the input must have been added with its address.
+	 *
+	 * @param txHash Transaction hash of the UTxO holding the reference script
+	 * @param outputIndex Output index of that UTxO
+	 * @param info Script size, script CBOR or the UTxO itself. Optional: when omitted,
+	 * `complete()` looks the UTxO up with `fetcher.fetchUTxOsByRef`. See {@link RefScriptInfo}.
+	 * @param version Plutus version. Defaults to the version found in `info`, else `V3`.
+	 *
+	 * @example
+	 * ```ts
+	 * txBuilder
+	 * 	.txIn(lockedTxHash, 0, lockedAmount, scriptAddress)
+	 * 	.txInInlineDatum(datum)
+	 * 	.spendingTxInReference(refTxHash, 0, { scriptCbor })
+	 * 	.txInRedeemerValue(redeemer)
+	 * ```
+	 */
+	spendingTxInReference(
+		txHash: string,
+		outputIndex: number,
+		info?: RefScriptInfo,
+		version?: LanguageVersion
+	): TxBuilder {
+		if (!this._inputs.length) {
+			throw new Error('No input to attach a reference script to. Call txIn() first.')
+		}
+		const lastInput = this._inputs[this._inputs.length - 1]
+		if (lastInput.scriptRef) {
+			throw new Error('Input already has an embedded script. Use either txInScript() or spendingTxInReference().')
+		}
+		lastInput.refScript = { txHash, outputIndex, info, version }
 		return this
 	}
 
@@ -267,8 +309,12 @@ export class TxBuilder {
 			throw new Error('No input to set script version for. Call setInputScriptTx() first.')
 		}
 		const lastInput = this._inputs[this._inputs.length - 1]
+		if (lastInput.refScript) {
+			lastInput.refScript.version = version
+			return this
+		}
 		if (!lastInput.scriptRef) {
-			throw new Error('No script attached to input. Call txInScript() first.')
+			throw new Error('No script attached to input. Call txInScript() or spendingTxInReference() first.')
 		}
 		lastInput.scriptRef.version = version
 		return this
@@ -599,7 +645,32 @@ export class TxBuilder {
 			throw new Error('No mint to attach script to. Call mint() first.')
 		}
 		const lastMint = this._mints[this._mints.length - 1]
+		if (lastMint.refScript) {
+			throw new Error('Mint already uses a reference script. Use either mintingScript() or mintTxInReference().')
+		}
 		lastMint.policyScript = mintingScript
+		return this
+	}
+
+	/**
+	 * Mint the last asset with a Plutus minting policy stored in a reference input
+	 * (CIP-33) instead of embedding it with mintingScript(). The script hash is the policy id.
+	 *
+	 * @param txHash Transaction hash of the UTxO holding the reference script
+	 * @param outputIndex Output index of that UTxO
+	 * @param info Script size, script CBOR or the UTxO itself. Optional: when omitted,
+	 * `complete()` looks the UTxO up with `fetcher.fetchUTxOsByRef`. See {@link RefScriptInfo}.
+	 * @param version Plutus version. Defaults to the version found in `info`, else `V3`.
+	 */
+	mintTxInReference(txHash: string, outputIndex: number, info?: RefScriptInfo, version?: LanguageVersion): TxBuilder {
+		if (this._mints.length === 0) {
+			throw new Error('No mint to attach a reference script to. Call mint() first.')
+		}
+		const lastMint = this._mints[this._mints.length - 1]
+		if (lastMint.policyScript) {
+			throw new Error('Mint already has an embedded policy script. Use either mintingScript() or mintTxInReference().')
+		}
+		lastMint.refScript = { txHash, outputIndex, info, version }
 		return this
 	}
 
@@ -661,15 +732,122 @@ export class TxBuilder {
 	// ============================================================================
 
 	/**
-	 * Withdraw rewards
+	 * Withdraw rewards from a reward (stake) address.
+	 *
+	 * For a script reward credential, follow with withdrawalScript() or
+	 * withdrawalTxInReference(), and withdrawalRedeemerValue(). Withdrawing `'0'`
+	 * from a script credential (withdraw-zero) makes the ledger run that script.
+	 *
+	 * @throws if the address is not a reward address, the amount is not a
+	 * non-negative integer, or the address was already added.
+	 *
+	 * @example
+	 * ```ts
+	 * // key credential
+	 * txBuilder.withdrawal(stakeAddress, '1500000')
+	 *
+	 * // withdraw-zero from a script credential
+	 * txBuilder.withdrawal(scriptRewardAddress, '0').withdrawalScript(scriptCbor, 'V3').withdrawalRedeemerValue(redeemer)
+	 * ```
 	 */
 	withdrawal(rewardAddress: string, amount: string): TxBuilder {
+		this._parseRewardAddress(rewardAddress, 'withdrawal').free()
+		if (!/^\d+$/.test(String(amount))) {
+			throw new Error(`withdrawal: amount must be a non-negative integer string, got ${amount}`)
+		}
+		if (this._withdrawals.some(w => w.rewardAddress === rewardAddress)) {
+			throw new Error(
+				`withdrawal: ${rewardAddress} was already added. A transaction can withdraw once per reward address.`
+			)
+		}
 		const withdrawal: Withdrawal = {
 			rewardAddress,
-			amount
+			amount: String(amount)
 		}
 		this._withdrawals.push(withdrawal)
 		return this
+	}
+
+	/**
+	 * Attach an embedded Plutus script to the last withdrawal (script reward credential).
+	 * The script hash must match the reward address credential.
+	 */
+	withdrawalScript(scriptCbor: string, version: LanguageVersion = 'V3'): TxBuilder {
+		const last = this._lastWithdrawal('withdrawalScript')
+		if (last.refScript) {
+			throw new Error(
+				'Withdrawal already uses a reference script. Use either withdrawalScript() or withdrawalTxInReference().'
+			)
+		}
+		last.script = { scriptCbor, version }
+		return this
+	}
+
+	/**
+	 * Run the last withdrawal's script from a reference input (CIP-33) instead of
+	 * embedding it. The script hash is taken from the reward address credential.
+	 *
+	 * @param txHash Transaction hash of the UTxO holding the reference script
+	 * @param outputIndex Output index of that UTxO
+	 * @param info Script size, script CBOR or the UTxO itself. Optional: when omitted,
+	 * `complete()` looks the UTxO up with `fetcher.fetchUTxOsByRef`. See {@link RefScriptInfo}.
+	 * @param version Plutus version. Defaults to the version found in `info`, else `V3`.
+	 *
+	 * @example
+	 * ```ts
+	 * txBuilder
+	 * 	.withdrawal(scriptRewardAddress, '0')
+	 * 	.withdrawalTxInReference(refTxHash, 0, refUtxo)
+	 * 	.withdrawalRedeemerValue(redeemer)
+	 * ```
+	 */
+	withdrawalTxInReference(
+		txHash: string,
+		outputIndex: number,
+		info?: RefScriptInfo,
+		version?: LanguageVersion
+	): TxBuilder {
+		const last = this._lastWithdrawal('withdrawalTxInReference')
+		if (last.script) {
+			throw new Error(
+				'Withdrawal already has an embedded script. Use either withdrawalScript() or withdrawalTxInReference().'
+			)
+		}
+		last.refScript = { txHash, outputIndex, info, version }
+		return this
+	}
+
+	/**
+	 * Set the redeemer of the last withdrawal. Only meaningful for a script reward
+	 * credential; defaults to an empty constructor when not set.
+	 */
+	withdrawalRedeemerValue(redeemer: Redeemer): TxBuilder {
+		this._lastWithdrawal('withdrawalRedeemerValue').redeemer = redeemer
+		return this
+	}
+
+	private _lastWithdrawal(method: string): Withdrawal {
+		if (!this._withdrawals.length) {
+			throw new Error(`No withdrawal to attach to. Call withdrawal() before ${method}().`)
+		}
+		return this._withdrawals[this._withdrawals.length - 1]
+	}
+
+	/** Parse a bech32 reward address. The caller owns (and must free) the result. */
+	private _parseRewardAddress(rewardAddress: string, label: string): CardanoWASM.RewardAddress {
+		let address: CardanoWASM.Address
+		try {
+			address = CardanoWASM.Address.from_bech32(rewardAddress)
+		} catch {
+			throw new Error(`${label}: invalid address ${rewardAddress}`)
+		}
+		try {
+			const reward = CardanoWASM.RewardAddress.from_address(address)
+			if (!reward) throw new Error(`${label}: ${rewardAddress} is not a reward (stake) address`)
+			return reward
+		} finally {
+			address.free()
+		}
 	}
 
 	// ============================================================================
@@ -888,6 +1066,7 @@ export class TxBuilder {
 	 * unchanged.
 	 */
 	async complete(options?: { fastRebalance?: boolean }): Promise<CardanoWASM.Transaction> {
+		await this._resolveRefScripts()
 		let tx = await this._assembleAndBuild()
 
 		if (this._evaluator && this._hasRedeemers()) {
@@ -937,16 +1116,125 @@ export class TxBuilder {
 		return refs
 	}
 
-	/** True if any staged input or mint carries a Plutus redeemer to evaluate. */
+	/** True if any staged input, mint or script withdrawal carries a Plutus redeemer to evaluate. */
 	private _hasRedeemers(): boolean {
-		return this._inputs.some(i => i.redeemer) || this._mints.some(m => m.redeemer)
+		return (
+			this._inputs.some(i => i.redeemer) ||
+			this._mints.some(m => m.redeemer) ||
+			this._withdrawals.some(w => w.script || w.refScript)
+		)
+	}
+
+	/** Every reference-script source staged on inputs, mints and withdrawals. */
+	private _refScriptSources(): RefScriptSource[] {
+		return [
+			...this._inputs.map(i => i.refScript),
+			...this._mints.map(m => m.refScript),
+			...this._withdrawals.map(w => w.refScript)
+		].filter((s): s is RefScriptSource => !!s)
+	}
+
+	/**
+	 * Work out the size (and version) of every reference script before building.
+	 * Uses the `info` given to *TxInReference() first, then looks the remaining
+	 * UTxOs up with one `fetcher.fetchUTxOsByRef` call. Throws when neither is enough:
+	 * the size is needed for the Conway reference-script fee, and guessing it would
+	 * make the transaction fail with `FeeTooSmall` on L1.
+	 */
+	private async _resolveRefScripts(): Promise<void> {
+		const pending: RefScriptSource[] = []
+		for (const source of this._refScriptSources()) {
+			if (source.resolved) continue
+			const resolved = resolveRefScript(source, source.info, `Reference script ${refLabel(source)}`)
+			if (resolved) source.resolved = resolved
+			else pending.push(source)
+		}
+		if (!pending.length) return
+
+		const labels = Array.from(new Set(pending.map(refLabel)))
+		const fetchUTxOsByRef = this._fetcher?.fetchUTxOsByRef
+		if (!fetchUTxOsByRef) {
+			throw new Error(
+				`Cannot determine the size of reference script(s) ${labels.join(', ')}. ` +
+					'Pass the script CBOR ({ scriptCbor }), the reference UTxO (with output.scriptRef) or the size in bytes ' +
+					'as the third argument of *TxInReference(), or give the TxBuilder a fetcher that implements fetchUTxOsByRef ' +
+					'(e.g. a provider, or bridge.asFetcher() inside a Hydra head).'
+			)
+		}
+		const refs = labels.map(label => {
+			const source = pending.find(s => refLabel(s) === label)!
+			return { txHash: source.txHash, outputIndex: source.outputIndex }
+		})
+		let utxos: UTxO[]
+		try {
+			utxos = await fetchUTxOsByRef.call(this._fetcher, refs)
+		} catch (error) {
+			this._errorLogger && console.error('[error][TxBuilder][fetchUTxOsByRef]: ', error)
+			throw error
+		}
+		for (const source of pending) {
+			const label = `Reference script ${refLabel(source)}`
+			const utxo = utxos.find(u => u.input.txHash === source.txHash && u.input.outputIndex === source.outputIndex)
+			if (!utxo) {
+				throw new Error(`${label}: the fetcher did not return this UTxO. Check the output reference.`)
+			}
+			source.resolved = resolveRefScript(source, utxo, label)
+		}
+	}
+
+	/**
+	 * Build a PlutusScriptSource pointing at a reference input. `expectedHash` is the
+	 * hash the ledger will look for (address credential, reward credential or policy
+	 * id); when the script CBOR is known it must match.
+	 */
+	private _refScriptSource(
+		source: RefScriptSource,
+		expectedHash: string,
+		label: string
+	): CardanoWASM.PlutusScriptSource {
+		const resolved = source.resolved
+		if (!resolved) {
+			throw new Error(`${label}: reference script ${refLabel(source)} was not resolved. Build with complete().`)
+		}
+		const candidate = resolved.candidates.find(c => !c.scriptHash || c.scriptHash === expectedHash)
+		if (!candidate) {
+			throw new Error(
+				`${label}: reference script ${refLabel(source)} has hash ${resolved.candidates[0].scriptHash}, ` +
+					`expected ${expectedHash}`
+			)
+		}
+		return this._track(
+			CardanoWASM.PlutusScriptSource.new_ref_input(
+				this._track(CardanoWASM.ScriptHash.from_hex(expectedHash)),
+				this._track(
+					CardanoWASM.TransactionInput.new(
+						this._track(CardanoWASM.TransactionHash.from_hex(source.txHash)),
+						source.outputIndex
+					)
+				),
+				this._track(toLanguage(resolved.version)),
+				candidate.size
+			)
+		)
+	}
+
+	/** Script hash of the payment credential of a script address. */
+	private _paymentScriptHash(address: string | undefined, label: string): string {
+		if (!address) throw new Error(`${label}: the input address is required to spend with a reference script`)
+		const addr = this._track(CardanoWASM.Address.from_bech32(address))
+		const cred = addr.payment_cred()
+		if (!cred) throw new Error(`${label}: ${address} has no payment credential`)
+		this._track(cred)
+		const hash = cred.to_scripthash()
+		if (!hash) throw new Error(`${label}: ${address} is not a script address`)
+		return this._track(hash).to_hex()
 	}
 
 	/**
 	 * Map evaluated execution budgets back onto the staged redeemers, keyed by the
-	 * redeemer pointer (SPEND → input by txHash#index, MINT → policy id). Returns
-	 * true if any redeemer's exUnits changed. CERT/REWARD/VOTE/PROPOSE evaluation
-	 * results are not remapped yet.
+	 * redeemer pointer (SPEND → input by txHash#index, MINT → policy id, REWARD →
+	 * reward address). Returns true if any redeemer's exUnits changed. CERT/VOTE/PROPOSE
+	 * evaluation results are not remapped yet.
 	 */
 	private _applyEvaluatedExUnits(tx: CardanoWASM.Transaction, evals: EvalAction[]): boolean {
 		if (!evals.length) return false
@@ -961,6 +1249,18 @@ export class TxBuilder {
 			const keys = this._track(mint.keys())
 			for (let i = 0; i < keys.len(); i++) {
 				mintPolicyIds.push(this._track(keys.get(i)).to_hex())
+			}
+		}
+
+		// Canonical withdrawal ordering (redeemer REWARD index → reward address).
+		const rewardAddresses: string[] = []
+		const withdrawals = body.withdrawals()
+		if (withdrawals) {
+			this._track(withdrawals)
+			const keys = this._track(withdrawals.keys())
+			for (let i = 0; i < keys.len(); i++) {
+				const reward = this._track(keys.get(i))
+				rewardAddresses.push(this._track(reward.to_address()).to_bech32())
 			}
 		}
 
@@ -989,10 +1289,31 @@ export class TxBuilder {
 						changed = true
 					}
 				}
+			} else if (action.tag === 'REWARD') {
+				const rewardAddress = rewardAddresses[action.index]
+				const target = rewardAddress && this._withdrawals.find(w => this._sameRewardAddress(w.rewardAddress, rewardAddress))
+				if (target && (target.script || target.refScript)) {
+					const current = target.redeemer ?? this._track(emptyRedeemer({ type: 'constr', tag: 'REWARD' }))
+					target.redeemer = this._redeemerWithExUnits(current, budget)
+					changed = true
+				}
 			}
-			// CERT / REWARD / VOTE / PROPOSE: evaluated but not remapped yet.
+			// CERT / VOTE / PROPOSE: evaluated but not remapped yet.
 		}
 		return changed
+	}
+
+	/** Compare two bech32 reward addresses by their bytes (prefix-insensitive). */
+	private _sameRewardAddress(a: string, b: string): boolean {
+		if (a === b) return true
+		try {
+			return (
+				this._track(CardanoWASM.Address.from_bech32(a)).to_hex() ===
+				this._track(CardanoWASM.Address.from_bech32(b)).to_hex()
+			)
+		} catch {
+			return false
+		}
 	}
 
 	/** Clone a redeemer, replacing only its execution units. */
@@ -1060,9 +1381,7 @@ export class TxBuilder {
 		this._addCertificatesToBuilder()
 
 		// Add withdrawals
-		for (const withdrawal of this._withdrawals) {
-			this._addWithdrawalToBuilder(withdrawal)
-		}
+		this._addWithdrawalsToBuilder()
 
 		// Set validity range
 		if (this._validityRange) {
@@ -1093,14 +1412,14 @@ export class TxBuilder {
 			this._txBuilder.set_auxiliary_data(auxiliaryData)
 		}
 
+		// Add reference inputs before coin selection, so the fee it computes covers them
+		this._addReferenceInputsToBuilder(this._referenceInputs)
+
 		// Add all inputs to the transaction builder
 		this._verbose && console.log('[🛠️][TxBuilder] [Input Before]: ', safeStringify(this._inputs, 2))
 		this._addInputsToBuilder(this._inputs, 'LargestFirstMultiAsset', rebalance)
 		this._verbose &&
 			console.log('[🛠️][TxBuilder] [Input After]: ', safeStringify(this._txBuilder.get_total_input().to_js_value()))
-
-		// Add all reference inputs to the transaction builder
-		this._addReferenceInputsToBuilder(this._referenceInputs)
 
 		try {
 			let tx: CardanoWASM.Transaction
@@ -1190,7 +1509,6 @@ export class TxBuilder {
 		}
 		this._freeScratch()
 		freeSafe(this._metadata)
-		freeSafe(this._plutusScripts)
 		freeSafe(this._changeConfig)
 		freeSafe(this._txBuilder)
 		this._metadata = CardanoWASM.GeneralTransactionMetadata.new()
@@ -1303,8 +1621,10 @@ export class TxBuilder {
 		strategy: CoinSelectionStrategy = 'LargestFirstMultiAsset',
 		rebalance?: { explicitInputRefs: Set<string> }
 	): void {
-		const scriptInputs = inputs.filter(input => input.scriptRef || input.datum || input.redeemer || input.inlineDatum)
-		const normalInputs = inputs.filter(input => !input.scriptRef && !input.datum && !input.redeemer && !input.inlineDatum)
+		const isScriptInput = (input: TxIn) =>
+			!!(input.scriptRef || input.refScript || input.datum || input.redeemer || input.inlineDatum)
+		const scriptInputs = inputs.filter(isScriptInput)
+		const normalInputs = inputs.filter(input => !isScriptInput(input))
 		const rawUTxOs: UTxO[] = normalInputs.map(input => {
 			return {
 				input: {
@@ -1320,7 +1640,8 @@ export class TxBuilder {
 			}
 		})
 
-		scriptInputs.forEach((scriptInput, index) => {
+		scriptInputs.forEach(scriptInput => {
+			const label = `Script input ${scriptInput.txHash}#${scriptInput.outputIndex}`
 			const { txInput, txOutput } = this.buildSimpleUtxo({
 				input: {
 					outputIndex: scriptInput.outputIndex,
@@ -1339,26 +1660,48 @@ export class TxBuilder {
 				txOutput.set_data_hash(datumHash)
 			}
 
-			// PlutusScripts.get() returns a fresh clone — track it. Caller-supplied
-			// datum/redeemer are NOT tracked; the fallback emptyRedeemer() is.
-			const witnessScript = this._track(this._plutusScripts?.get(index)!)
+			// Caller-supplied datum/redeemer are NOT tracked; the fallback emptyRedeemer() is.
 			const redeemer = scriptInput.redeemer || this._track(emptyRedeemer({ type: 'constr' }))
-			let plutusWitness: CardanoWASM.PlutusWitness | null = null
-			if (scriptInput.datum) {
-				const datum = scriptInput.datum
-				plutusWitness = this._track(CardanoWASM.PlutusWitness.new(witnessScript, datum!, redeemer))
-				this._verbose && console.log('[🛠️][TxBuilder] [PlutusWitness] [with datum]: ', datum.to_hex())
-			} else {
+			let plutusWitness: CardanoWASM.PlutusWitness
+			if (scriptInput.refScript) {
+				const source = this._refScriptSource(
+					scriptInput.refScript,
+					this._paymentScriptHash(scriptInput.address, label),
+					label
+				)
+				plutusWitness = scriptInput.datum
+					? this._track(
+							CardanoWASM.PlutusWitness.new_with_ref(
+								source,
+								this._track(CardanoWASM.DatumSource.new(scriptInput.datum)),
+								redeemer
+							)
+						)
+					: this._track(CardanoWASM.PlutusWitness.new_with_ref_without_datum(source, redeemer))
+			} else if (scriptInput.scriptRef) {
+				// Each input carries its own script, so the witness can never pick up
+				// another input's script.
+				const witnessScript = this._track(
+					CardanoWASM.PlutusScript.from_hex_with_version(
+						scriptInput.scriptRef.scriptCbor,
+						this._track(toLanguage(scriptInput.scriptRef.version))
+					)
+				)
 				/**
 				 * NOTE: Nếu dùng inlineDatum thì cũng không cần inject datum vào witness
 				 */
-				plutusWitness = this._track(CardanoWASM.PlutusWitness.new_without_datum(witnessScript, redeemer))
-				this._verbose && console.log('[🛠️][TxBuilder] [PlutusWitness] [without datum]: ', plutusWitness)
+				plutusWitness = scriptInput.datum
+					? this._track(CardanoWASM.PlutusWitness.new(witnessScript, scriptInput.datum, redeemer))
+					: this._track(CardanoWASM.PlutusWitness.new_without_datum(witnessScript, redeemer))
+			} else {
+				throw new Error(`${label} has no script. Call txInScript() or spendingTxInReference() after txIn().`)
 			}
+			this._verbose && console.log('[🛠️][TxBuilder] [PlutusWitness]: ', label)
 			this._txBuilder.add_plutus_script_input(plutusWitness, txInput, this._track(txOutput.amount()))
 		})
 		// Recalculate script data hash if there are script inputs
-		const recalculateScriptDataHash = scriptInputs.length > 0 || this._mints.length > 0
+		const recalculateScriptDataHash =
+			scriptInputs.length > 0 || this._mints.length > 0 || this._withdrawals.some(w => w.script || w.refScript)
 		if (recalculateScriptDataHash) {
 			const costMdls = this._buildCostModels()
 			this._txBuilder.remove_script_data_hash()
@@ -1410,7 +1753,15 @@ export class TxBuilder {
 	}
 
 	private _addReferenceInputsToBuilder(referenceInputs: TxIn[]): void {
+		// Reference inputs that carry a script used by a witness are added by CSL from
+		// the witness, together with the script size. Adding them here too would make
+		// CSL see two sizes for the same input.
+		const scriptRefs = new Set(this._refScriptSources().map(refLabel))
+		const seen = new Set<string>()
 		referenceInputs.forEach(refInput => {
+			const label = refLabel(refInput)
+			if (scriptRefs.has(label) || seen.has(label)) return
+			seen.add(label)
 			const txInput = this._track(
 				CardanoWASM.TransactionInput.new(
 					this._track(CardanoWASM.TransactionHash.from_hex(refInput.txHash)),
@@ -1463,9 +1814,27 @@ export class TxBuilder {
 				mintBuilder = CardanoWASM.MintBuilder.new()
 			}
 
+			if (_mint.refScript) {
+				const label = `Mint ${_mint.policyId}`
+				const source = this._refScriptSource(_mint.refScript, _mint.policyId, label)
+				const refWitness = this._track(
+					CardanoWASM.MintWitness.new_plutus_script(
+						source,
+						_mint.redeemer || this._track(emptyRedeemer({ type: 'constr', tag: 'MINT' }))
+					)
+				)
+				mintBuilder.add_asset(
+					refWitness,
+					this._track(CardanoWASM.AssetName.new(ParserUtils.toBytes(_mint.assetName))),
+					this._track(CardanoWASM.Int.from_str(_mint.quantity.toString()))
+				)
+				this._txBuilder.set_mint_builder(mintBuilder)
+				return
+			}
+
 			let mintPolicyScript: CardanoWASM.PlutusScript | CardanoWASM.NativeScript
 			if (!_mint.policyScript) {
-				throw new Error('Mint policy script is required')
+				throw new Error('Mint policy script is required. Call mintingScript() or mintTxInReference() after mint().')
 			}
 			if (_mint.policyScript?.type === 'PlutusV1') {
 				mintPolicyScript = this._track(
@@ -1581,27 +1950,49 @@ export class TxBuilder {
 	}
 
 	/**
-	 * Add withdrawal to the CardanoWASM transaction builder
+	 * Add every staged withdrawal through a single WithdrawalsBuilder. Key
+	 * credentials are added as-is; script credentials get a Plutus witness built
+	 * from the embedded script or the reference input.
 	 */
-	private _addWithdrawalToBuilder(withdrawal: Withdrawal): void {
-		try {
-			const rewardAddress = CardanoWASM.RewardAddress.from_address(
-				this._track(CardanoWASM.Address.from_bech32(withdrawal.rewardAddress))
-			)
+	private _addWithdrawalsToBuilder(): void {
+		if (!this._withdrawals.length) return
+		const builder = this._track(CardanoWASM.WithdrawalsBuilder.new())
+		for (const withdrawal of this._withdrawals) {
+			const label = `Withdrawal ${withdrawal.rewardAddress}`
+			const rewardAddress = this._track(this._parseRewardAddress(withdrawal.rewardAddress, 'Withdrawal'))
 			const amount = this._track(CardanoWASM.BigNum.from_str(withdrawal.amount))
+			const credential = this._track(rewardAddress.payment_cred())
+			const scriptHashObj = credential.to_scripthash()
 
-			if (rewardAddress) {
-				this._track(rewardAddress)
-				// Use the correct method name for withdrawals
-				const withdrawals = this._track(CardanoWASM.Withdrawals.new())
-				withdrawals.insert(rewardAddress, amount)
-				this._txBuilder.set_withdrawals(withdrawals)
+			if (!scriptHashObj) {
+				if (withdrawal.script || withdrawal.refScript || withdrawal.redeemer) {
+					throw new Error(`${label}: the reward credential is a key hash, but a script or redeemer was attached`)
+				}
+				builder.add(rewardAddress, amount)
+				continue
 			}
-		} catch (error) {
-			if (this._verbose) {
-				console.warn('Failed to add withdrawal:', error)
+
+			const scriptHash = this._track(scriptHashObj).to_hex()
+			let source: CardanoWASM.PlutusScriptSource
+			if (withdrawal.refScript) {
+				source = this._refScriptSource(withdrawal.refScript, scriptHash, label)
+			} else if (withdrawal.script) {
+				const script = this._track(
+					parsePlutusScript(withdrawal.script.scriptCbor, withdrawal.script.version, scriptHash, label)
+				)
+				source = this._track(CardanoWASM.PlutusScriptSource.new(script))
+			} else {
+				throw new Error(
+					`${label}: the reward credential is a script (${scriptHash}). ` +
+						'Attach it with withdrawalScript() or withdrawalTxInReference().'
+				)
 			}
+			// withdrawal.redeemer is caller-owned — the fallback emptyRedeemer() is tracked
+			const redeemer = withdrawal.redeemer || this._track(emptyRedeemer({ type: 'constr', tag: 'REWARD' }))
+			const witness = this._track(CardanoWASM.PlutusWitness.new_with_ref_without_datum(source, redeemer))
+			builder.add_with_plutus_witness(rewardAddress, amount, witness)
 		}
+		this._txBuilder.set_withdrawals_builder(builder)
 	}
 
 	/**

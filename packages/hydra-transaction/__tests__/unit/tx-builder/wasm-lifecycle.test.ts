@@ -106,7 +106,7 @@ describe('builder-lifetime objects', () => {
 		const before = { ...internals(builder) }
 
 		builder.reset()
-		for (const key of ['_txBuilder', '_metadata', '_changeConfig', '_plutusScripts'] as const) {
+		for (const key of ['_txBuilder', '_metadata', '_changeConfig'] as const) {
 			expect(isFreed(before[key]), key).toBe(true)
 		}
 
@@ -146,7 +146,7 @@ describe('builder-lifetime objects', () => {
 		const held = { ...internals(builder) }
 
 		builder[Symbol.dispose]()
-		for (const key of ['_txBuilder', '_metadata', '_changeConfig', '_plutusScripts'] as const) {
+		for (const key of ['_txBuilder', '_metadata', '_changeConfig'] as const) {
 			expect(isFreed(held[key]), key).toBe(true)
 		}
 		expect(() => builder.dispose()).not.toThrow()
