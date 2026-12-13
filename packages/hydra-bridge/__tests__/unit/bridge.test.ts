@@ -188,6 +188,42 @@ describe('HydraBridge', () => {
 			expect(bridge.snapshotUtxoArray()).toHaveLength(3)
 		})
 
+		it('resolves output references from the snapshot, with reference scripts, via asFetcher()', async () => {
+			const withScript = utxo(4, ADDR_B, 10_000_000)
+			const key = Object.keys(withScript)[0] as keyof typeof withScript
+			withScript[key].referenceScript = {
+				scriptLanguage: 'PlutusScriptLanguage PlutusScriptV3',
+				script: { type: 'PlutusScriptV3', description: '', cborHex: '4e4d01000033222220051200120011' }
+			}
+			connector.emit(greetings({ snapshotUtxo: utxoSet(snapshot, withScript) }))
+			await flush()
+
+			const [txHash, index] = String(key).split('#')
+			const fetcher = bridge.asFetcher()
+			const result = await fetcher.fetchUTxOsByRef!([
+				{ txHash, outputIndex: Number(index) },
+				{ txHash, outputIndex: 99 }
+			])
+
+			expect(result).toHaveLength(1)
+			expect(result[0].output.scriptRef).toEqual({ scriptCbor: '4e4d01000033222220051200120011', version: 'V3' })
+			expect((await fetcher.fetchAddressUTxOs(ADDR_A, assetUnit)).map(u => u.output.amount[0].quantity)).toEqual([
+				'3000000'
+			])
+			expect(connector.fetcher.querySnapshotUtxo).not.toHaveBeenCalled()
+		})
+
+		it('seeds from HTTP on a cold queryUTxOsByRef', async () => {
+			connector.fetcher.querySnapshotUtxo.mockResolvedValue(snapshot)
+			const [key] = Object.keys(snapshot)
+			const [txHash, index] = key.split('#')
+
+			const result = await bridge.queryUTxOsByRef([{ txHash, outputIndex: Number(index) }])
+
+			expect(result.map(u => u.input)).toEqual([{ txHash, outputIndex: Number(index) }])
+			expect(connector.fetcher.querySnapshotUtxo).toHaveBeenCalledTimes(1)
+		})
+
 		it('replaces the cache on a newer SnapshotConfirmed and ignores an older one', () => {
 			connector.emit(snapshotConfirmed(10, utxo(1, ADDR_A, 1_000_000)))
 			connector.emit(snapshotConfirmed(5, utxo(9, ADDR_B, 9_000_000)))
