@@ -1,4 +1,4 @@
-import type { UTxO } from '@hydra-sdk/core'
+import { PlutusUtils, type UTxO } from '@hydra-sdk/core'
 import type { EngineUtxo } from './types'
 
 /**
@@ -37,9 +37,11 @@ export const toEngineUtxo = (utxo: UTxO): EngineUtxo => {
 		engineOutput.dataHash = output.datumHash
 	}
 
-	// Reference script → CBOR hex.
+	// Reference script → the CDDL `script` array `[language, bytes]` the engine decodes
+	// (`82 03 <script>` for V3). The script itself is normalized to the double-CBOR
+	// form, so raw, single- and double-wrapped `scriptCbor` all encode the same way.
 	if (output.scriptRef?.scriptCbor) {
-		engineOutput.scriptRef = output.scriptRef.scriptCbor
+		engineOutput.scriptRef = encodeScriptRef(output.scriptRef.scriptCbor, output.scriptRef.version)
 	}
 	if (output.scriptHash) {
 		engineOutput.scriptHash = output.scriptHash
@@ -49,6 +51,15 @@ export const toEngineUtxo = (utxo: UTxO): EngineUtxo => {
 		input: { txHash: input.txHash, outputIndex: input.outputIndex },
 		output: engineOutput
 	}
+}
+
+const LANGUAGE_TAG: Record<string, string> = { V1: '01', V2: '02', V3: '03' }
+
+/** CBOR hex of the ledger `script` array for a Plutus reference script. */
+export const encodeScriptRef = (scriptCbor: string, version: string): string => {
+	const tag = LANGUAGE_TAG[version]
+	if (!tag) throw new Error(`Unsupported reference script version: ${version}`)
+	return `82${tag}${PlutusUtils.normalizePlutusScriptCbor(scriptCbor)}`
 }
 
 /** Map many UTxOs. */

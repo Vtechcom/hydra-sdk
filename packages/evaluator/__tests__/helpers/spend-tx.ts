@@ -214,6 +214,42 @@ export const refScriptSpendFixture = async (): Promise<TxFixture> => {
 	}
 }
 
+/** Preprod reward address whose credential is the V3 always-succeeds script. */
+export const scriptRewardAddress = (() => {
+	const hash = CardanoWASM.ScriptHash.from_hex(scriptHashOf(ALWAYS_SUCCEEDS.V3, 'V3'))
+	const cred = CardanoWASM.Credential.from_scripthash(hash)
+	const reward = CardanoWASM.RewardAddress.new(0, cred)
+	const address = reward.to_address()
+	try {
+		return address.to_bech32()
+	} finally {
+		for (const o of [address, reward, cred, hash]) o.free()
+	}
+})()
+
+/**
+ * Stage a withdraw-zero from the V3 always-succeeds reward credential, funded by a
+ * key-locked input. The script is embedded, or read from `refScriptUtxo()` when `viaRef`.
+ */
+export const stageWithdrawZeroTx = (builder: TxBuilder, viaRef = false): TxBuilder => {
+	builder
+		.txIn(fundTxHash, 0, [{ unit: 'lovelace', quantity: '10000000' }], testAddress)
+		.withdrawal(scriptRewardAddress, '0')
+	if (viaRef) builder.withdrawalTxInReference(refScriptTxHash, 0, refScriptUtxo())
+	else builder.withdrawalScript(ALWAYS_SUCCEEDS.V3, 'V3')
+	return builder
+		.txInCollateral(collateralTxHash, 0, [{ unit: 'lovelace', quantity: '5000000' }], testAddress)
+		.txOut(testAddress, [{ unit: 'lovelace', quantity: '2000000' }])
+		.changeAddress(testAddress)
+}
+
+/** The UTxOs a withdraw-zero references: funding input, collateral and, via a reference script, its UTxO. */
+export const withdrawZeroUtxos = (viaRef = false): UTxO[] => [
+	fundUtxo(),
+	collateralUtxo(),
+	...(viaRef ? [refScriptUtxo()] : [])
+]
+
 /** Read the first redeemer's exUnits from a built transaction. */
 export const firstRedeemerExUnits = (tx: CardanoWASM.Transaction): { mem: string; steps: string } => {
 	const witnesses = tx.witness_set()
