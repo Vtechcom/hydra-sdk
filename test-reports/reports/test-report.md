@@ -1,25 +1,25 @@
-## ✅ SDK Unit Tests • 🟢 Coverage: 90%
+## ✅ SDK Unit Tests • 🟢 Coverage: 91%
 
-**Tests:** 806/806 passed | **Status:** All tests passed
+**Tests:** 880/880 passed | **Status:** All tests passed
 
 | Coverage | % |
 |----------|---|
-| Lines | 93.33% |
-| Statements | 92.74% |
-| Functions | 93.08% |
-| Branches | 83.31% |
+| Lines | 93.68% |
+| Statements | 93% |
+| Functions | 93.75% |
+| Branches | 83.89% |
 
 <details>
 <summary>📊 View Details</summary>
 
 ### Test Breakdown
-- ✅ Passed: 806
+- ✅ Passed: 880
 - ❌ Failed: 0
-- 📊 Total: 806
+- 📊 Total: 880
 
 ### Reports
 - 📈 [Coverage Report](https://vtechcom.github.io/hydra-sdk/test-reports/coverage/)
-- 📋 [Actions Run](https://github.com/Vtechcom/hydra-sdk/actions/runs/48706037456)
+- 📋 [Actions Run](https://github.com/Vtechcom/hydra-sdk/actions/runs/49206282239)
 </details>
 
 ---
