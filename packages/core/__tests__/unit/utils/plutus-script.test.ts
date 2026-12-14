@@ -92,4 +92,23 @@ describe('plutus script utilities', () => {
 			)
 		})
 	})
+
+	describe('Script size and normalization', () => {
+		const single = PLUTUS_SCRIPT.cborHex
+		const flat = single.slice(6) // drop the 5901a2 bytestring header
+		const double = '5901a5' + single
+
+		it('normalizes every wrapping to the double-CBOR form', () => {
+			expect(PlutusUtils.normalizePlutusScriptCbor(flat)).toBe(double)
+			expect(PlutusUtils.normalizePlutusScriptCbor(single)).toBe(double)
+			expect(PlutusUtils.normalizePlutusScriptCbor(double)).toBe(double)
+		})
+
+		it('counts the single-wrapped script bytes, whatever the input wrapping', () => {
+			// 0x1a2 payload + 3-byte header: the length of PlutusScript.bytes(), which the ledger counts
+			expect(PlutusUtils.getScriptSize(flat)).toBe(421)
+			expect(PlutusUtils.getScriptSize(single)).toBe(421)
+			expect(PlutusUtils.getScriptSize(double)).toBe(421)
+		})
+	})
 })

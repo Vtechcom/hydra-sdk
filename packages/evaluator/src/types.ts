@@ -96,7 +96,7 @@ export interface DetailedEvalAction extends EvalAction {
 	logs?: string[]
 	/**
 	 * True when the evaluator returned a budget the TxBuilder does not yet remap
-	 * (CERT/REWARD/VOTE/PROPOSE). Never silently dropped — surfaced here instead.
+	 * (CERT/VOTE/PROPOSE). Never silently dropped — surfaced here instead.
 	 */
 	unmapped?: boolean
 }

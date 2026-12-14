@@ -1,6 +1,6 @@
 import axios, { AxiosInstance } from 'axios'
 import { UTxO } from '../../types/cardano'
-import { IFetcher } from '../../types/wallet/fetcher'
+import { IFetcher, OutRef } from '../../types/wallet/fetcher'
 import { ISubmitter } from '../../types/wallet/submitter'
 import { CardanoWASM } from '@hydra-sdk/cardano-wasm'
 import { toBytes } from './../parser'
@@ -59,6 +59,32 @@ type UtxoResponse = {
 	inline_datum: null | string
 	reference_script_hash: null | string
 }[]
+
+type TxUtxosResponse = {
+	hash: string
+	outputs: {
+		address: string
+		amount: { unit: string; quantity: string }[]
+		output_index: number
+		data_hash: null | string
+		inline_datum: null | string
+		collateral?: boolean
+		reference_script_hash: null | string
+	}[]
+}
+
+type ScriptInfoResponse = {
+	script_hash: string
+	type: 'timelock' | 'plutusV1' | 'plutusV2' | 'plutusV3'
+}
+
+const PLUTUS_VERSIONS: Record<string, 'V1' | 'V2' | 'V3'> = {
+	plutusV1: 'V1',
+	plutusV2: 'V2',
+	plutusV3: 'V3'
+}
+
+const isNotFound = (error: any): boolean => error?.response?.status === 404
 
 export class BlockfrostProvider extends BaseWalletProvider {
 	public fetcher: IFetcher
@@ -130,8 +156,83 @@ export class BlockfrostProvider extends BaseWalletProvider {
 		}
 
 		return {
-			fetchAddressUTxOs
+			fetchAddressUTxOs,
+			fetchUTxOsByRef: refs => this.resolveOutRefs(refs)
 		}
+	}
+
+	/**
+	 * Resolve output references through `GET /txs/{hash}/utxos`, one request per
+	 * distinct transaction. Outputs carrying a Plutus reference script get
+	 * `output.scriptRef` from `GET /scripts/{hash}` and `GET /scripts/{hash}/cbor`.
+	 *
+	 * Unknown transactions or indexes are omitted. Any other failure is passed to
+	 * `wrapError`, which must throw.
+	 */
+	protected async resolveOutRefs(
+		refs: OutRef[],
+		wrapError: (action: string, error: any) => Error = (action, error) =>
+			new Error(`${action} failed: ${error?.response?.status ?? error?.message ?? 'unknown error'}`)
+	): Promise<UTxO[]> {
+		const byTx = new Map<string, Set<number>>()
+		for (const ref of refs) {
+			const indexes = byTx.get(ref.txHash) ?? new Set<number>()
+			indexes.add(ref.outputIndex)
+			byTx.set(ref.txHash, indexes)
+		}
+
+		const scriptRefCache = new Map<string, Promise<UTxO['output']['scriptRef']>>()
+		const resolveScriptRef = (scriptHash: string) => {
+			let cached = scriptRefCache.get(scriptHash)
+			if (!cached) {
+				cached = (async () => {
+					try {
+						const { data: info } = await this._axiosInstance.get<ScriptInfoResponse>(`/scripts/${scriptHash}`)
+						const version = PLUTUS_VERSIONS[info?.type]
+						// Native (timelock) reference scripts are not supported as Plutus witnesses
+						if (!version) return null
+						const { data } = await this._axiosInstance.get<{ cbor: string | null }>(`/scripts/${scriptHash}/cbor`)
+						return data?.cbor ? { scriptCbor: data.cbor, version } : null
+					} catch (error) {
+						throw wrapError('fetchUTxOsByRef', error)
+					}
+				})()
+				scriptRefCache.set(scriptHash, cached)
+			}
+			return cached
+		}
+
+		const result: UTxO[] = []
+		for (const [txHash, indexes] of byTx) {
+			let data: TxUtxosResponse
+			try {
+				const res = await this._axiosInstance.get<TxUtxosResponse>(`/txs/${txHash}/utxos`)
+				if (res.status === 404 || !res.data) continue
+				data = res.data
+			} catch (error) {
+				if (isNotFound(error)) continue
+				throw wrapError('fetchUTxOsByRef', error)
+			}
+
+			for (const output of data.outputs ?? []) {
+				if (output.collateral || !indexes.has(output.output_index)) continue
+				const scriptRef = output.reference_script_hash ? await resolveScriptRef(output.reference_script_hash) : null
+				result.push({
+					input: { txHash, outputIndex: output.output_index },
+					output: {
+						address: output.address,
+						amount: output.amount.map(amt => ({ unit: amt.unit, quantity: String(amt.quantity) })),
+						datumHash: output.data_hash || undefined,
+						inlineDatum: output.inline_datum
+							? CardanoWASM.PlutusData.from_bytes(Buffer.from(output.inline_datum, 'hex'))
+							: undefined,
+						scriptRef: scriptRef ?? undefined,
+						scriptHash: output.reference_script_hash || undefined
+					}
+				})
+			}
+		}
+		return result
 	}
 
 	private buildSubmitter(): ISubmitter {

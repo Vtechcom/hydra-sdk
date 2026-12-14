@@ -1,5 +1,15 @@
 import { CardanoWASM } from '@hydra-sdk/cardano-wasm'
-import { Asset, Datum, IFetcher, ISubmitter, Protocol, Redeemer, ScriptRef, UTxO } from '@hydra-sdk/core'
+import {
+	Asset,
+	Datum,
+	IFetcher,
+	ISubmitter,
+	LanguageVersion,
+	Protocol,
+	Redeemer,
+	ScriptRef,
+	UTxO
+} from '@hydra-sdk/core'
 
 /**
  * Export for compatibility with 1.1.6 version
@@ -79,6 +89,34 @@ export const COIN_SELECTION_STRATEGY = {
 
 export type CoinSelectionStrategy = keyof typeof COIN_SELECTION_STRATEGY
 
+/**
+ * What the builder needs to know about a reference script (CIP-33) to pay its
+ * Conway reference-script fee: its size in bytes.
+ *
+ * - `number`: the size, when you already know it.
+ * - `{ scriptCbor }`: the script CBOR (raw, single- or double-wrapped). The size
+ *   is computed and the script hash checked.
+ * - `UTxO`: the reference UTxO itself, e.g. from a provider or the Hydra snapshot,
+ *   with `output.scriptRef` set. Size, version and hash come from it.
+ *
+ * When omitted, `complete()` resolves the UTxO through `fetcher.fetchUTxOsByRef`.
+ */
+export type RefScriptInfo = number | { scriptCbor: string; version?: LanguageVersion } | UTxO
+
+/** A Plutus script read from a reference input instead of being embedded in the witness set. */
+export interface RefScriptSource {
+	txHash: string
+	outputIndex: number
+	info?: RefScriptInfo
+	/** Explicit Plutus version. Defaults to the version found in `info`, else `V3`. */
+	version?: LanguageVersion
+	/**
+	 * Filled by the builder once size and version are known. Script CBOR can be read
+	 * as more than one wrapping, so each candidate keeps its own size and hash.
+	 */
+	resolved?: { version: LanguageVersion; candidates: Array<{ size: number; scriptHash?: string }> }
+}
+
 // Policy script types
 export type PolicyScript = {
 	type: 'PlutusV1' | 'PlutusV2' | 'PlutusV3' | 'Native'
@@ -91,6 +129,8 @@ export interface MintAsset {
 	quantity: string
 	policyId: string
 	policyScript?: PolicyScript
+	/** Minting policy read from a reference input, used instead of `policyScript`. */
+	refScript?: RefScriptSource
 	redeemer?: Redeemer
 }
 
@@ -115,6 +155,12 @@ export interface Certificate {
 export interface Withdrawal {
 	rewardAddress: string
 	amount: string
+	/** Embedded Plutus script for a script reward credential. */
+	script?: ScriptRef
+	/** Plutus script read from a reference input, for a script reward credential. */
+	refScript?: RefScriptSource
+	/** Redeemer for a script withdrawal. Defaults to an empty constructor. */
+	redeemer?: Redeemer
 }
 
 // Metadata interface
@@ -159,7 +205,10 @@ export interface TxIn {
 
 	inlineDatum?: Datum
 	redeemer?: Redeemer
+	/** Embedded spending script. */
 	scriptRef?: ScriptRef
+	/** Spending script read from a reference input, used instead of `scriptRef`. */
+	refScript?: RefScriptSource
 }
 
 export interface TxScriptIn {

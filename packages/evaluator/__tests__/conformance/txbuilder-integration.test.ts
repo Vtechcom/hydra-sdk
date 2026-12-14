@@ -10,10 +10,15 @@ import {
 	redeemerBudgets,
 	refScriptSpendFixture,
 	refScriptTxHash,
+	refScriptUtxo,
 	resolvedUtxos,
 	spendFixture,
 	stageMintTx,
 	stageSpendTx,
+	stageWithdrawZeroTx,
+	withdrawZeroUtxos,
+	scriptAddress,
+	scriptTxHash,
 	type ScriptVersion
 } from '../helpers/spend-tx'
 
@@ -47,6 +52,43 @@ describe('OfflineEvaluator ↔ TxBuilder.complete()', () => {
 		builder.dispose()
 
 		expect(redeemerBudgets(txHex)).toEqual([{ tag: 'MINT', index: 0, ...SPEND_BUDGET.V3 }])
+	})
+
+	it.each([
+		['an embedded script', false],
+		['a reference script', true]
+	] as const)('REWARD (withdraw-zero with %s): complete() writes the evaluated budget back', async (_name, viaRef) => {
+		const evaluator = await createEvaluator({ source: fromUtxos(withdrawZeroUtxos(viaRef)) })
+		const builder = new TxBuilder({ isHydra: true, evaluator })
+		const tx = await stageWithdrawZeroTx(builder, viaRef).complete()
+		const txHex = tx.to_hex()
+		tx.free()
+		builder.dispose()
+
+		const [redeemer] = redeemerBudgets(txHex)
+		expect(redeemer).toEqual({ tag: 'REWARD', index: 0, ...SPEND_BUDGET.V3 })
+		const { actions } = await evaluator.evaluateTxDetailed(txHex, withdrawZeroUtxos(viaRef))
+		expect(actions.map(a => [a.tag, a.unmapped])).toEqual([['REWARD', undefined]])
+	})
+
+	it('SPEND staged with spendingTxInReference(): complete() writes the evaluated budget back', async () => {
+		const utxos = [...resolvedUtxos('V3'), refScriptUtxo()]
+		const evaluator = await createEvaluator({ source: fromUtxos(utxos) })
+		const builder = new TxBuilder({ isHydra: true, evaluator })
+		const tx = await builder
+			.txIn(utxos[0].input.txHash, 0, utxos[0].output.amount, utxos[0].output.address)
+			.txIn(scriptTxHash, 1, [{ unit: 'lovelace', quantity: '5000000' }], scriptAddress)
+			.spendingTxInReference(refScriptTxHash, 0, refScriptUtxo())
+			.txInEmptyRedeemer()
+			.txInCollateral('c'.repeat(64), 0, [{ unit: 'lovelace', quantity: '5000000' }], utxos[0].output.address)
+			.txOut(utxos[0].output.address, [{ unit: 'lovelace', quantity: '2000000' }])
+			.changeAddress(utxos[0].output.address)
+			.complete()
+		const txHex = tx.to_hex()
+		tx.free()
+		builder.dispose()
+
+		expect(redeemerBudgets(txHex)).toEqual([{ tag: 'SPEND', index: 0, ...SPEND_BUDGET.V3 }])
 	})
 })
 
@@ -89,10 +131,7 @@ describe('OfflineEvaluator.evaluateTx', () => {
 		)
 	})
 
-	// BUG: toEngineUtxo passes `scriptRef.scriptCbor` as-is, but whisky expects the
-	// ScriptRef CBOR array `[3, script]` (`8203…`), so every reference-script spend
-	// fails with ENGINE_FAILURE "Invalid script ref bytes". See encode.test.ts.
-	it.fails('evaluates a SPEND whose validator comes from a reference script', async () => {
+	it('evaluates a SPEND whose validator comes from a reference script', async () => {
 		const evaluator = await createEvaluator()
 		const { txHex, utxos } = await refScriptSpendFixture()
 		expect(await evaluator.evaluateTx(txHex, utxos)).toEqual([{ tag: 'SPEND', index: 0, budget: SPEND_BUDGET.V3 }])

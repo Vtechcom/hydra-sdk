@@ -64,11 +64,10 @@ describe('toEngineUtxo — field naming the engine expects', () => {
 		])
 	})
 
-	// BUG: scriptRef is passed through as the bare script CBOR. whisky decodes it as a
-	// CBOR ScriptRef array `[language, script]` — `82 03 <script>` for V3 — and rejects
-	// anything else with "Invalid script ref bytes" (verified against whisky 0.1.1;
-	// `820346450101002499` evaluates, `46450101002499` does not).
-	it.fails('maps a V3 reference script to the ScriptRef array the engine decodes', () => {
+	// whisky decodes scriptRef as a CBOR ScriptRef array `[language, script]` — `82 03 <script>`
+	// for V3 — and rejects anything else with "Invalid script ref bytes" (verified against
+	// whisky 0.1.1; `820346450101002499` evaluates, `46450101002499` does not).
+	it('maps a V3 reference script to the ScriptRef array the engine decodes', () => {
 		const utxo: UTxO = {
 			input: { txHash: 'd'.repeat(64), outputIndex: 0 },
 			output: {
@@ -78,5 +77,19 @@ describe('toEngineUtxo — field naming the engine expects', () => {
 			}
 		}
 		expect(toEngineUtxo(utxo).output.scriptRef).toBe('820346450101002499')
+	})
+
+	it.each([
+		['V1', '01'],
+		['V2', '02'],
+		['V3', '03']
+	] as const)('tags a %s reference script and accepts any CBOR wrapping', (version, tag) => {
+		const withScript = (scriptCbor: string): UTxO => ({
+			input: { txHash: 'd'.repeat(64), outputIndex: 0 },
+			output: { address: addr, amount: [{ unit: 'lovelace', quantity: '1' }], scriptRef: { scriptCbor, version } }
+		})
+		for (const cbor of ['46450101002499', '450101002499', '0101002499']) {
+			expect(toEngineUtxo(withScript(cbor)).output.scriptRef).toBe(`82${tag}46450101002499`)
+		}
 	})
 })

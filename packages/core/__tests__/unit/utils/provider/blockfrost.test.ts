@@ -219,6 +219,94 @@ describe('BlockfrostProvider', () => {
 		})
 	})
 
+	describe('fetcher.fetchUTxOsByRef', () => {
+		const txHash = 'aa'.repeat(32)
+		const scriptHash = 'bb'.repeat(28)
+		const txUtxos = {
+			hash: txHash,
+			outputs: [
+				{
+					address: mockUtxoResponse[0].address,
+					amount: [{ unit: 'lovelace', quantity: '20000000' }],
+					output_index: 0,
+					data_hash: null,
+					inline_datum: null,
+					collateral: false,
+					reference_script_hash: scriptHash
+				},
+				{
+					address: mockUtxoResponse[0].address,
+					amount: [{ unit: 'lovelace', quantity: '1000000' }],
+					output_index: 1,
+					data_hash: null,
+					inline_datum: null,
+					collateral: false,
+					reference_script_hash: null
+				}
+			]
+		}
+
+		const routeGet = (routes: Record<string, any>) =>
+			mockGet.mockImplementation(async (url: string) => {
+				if (!(url in routes)) throw { response: { status: 404 } }
+				const reply = routes[url]
+				if (reply instanceof Error || reply?.response) throw reply
+				return { data: reply, status: 200 }
+			})
+
+		it('resolves the requested outputs and fills scriptRef for Plutus reference scripts', async () => {
+			routeGet({
+				[`/txs/${txHash}/utxos`]: txUtxos,
+				[`/scripts/${scriptHash}`]: { script_hash: scriptHash, type: 'plutusV3' },
+				[`/scripts/${scriptHash}/cbor`]: { cbor: '4e4d01000033222220051200120011' }
+			})
+
+			const result = await new BlockfrostProvider(mockConfig).fetcher.fetchUTxOsByRef!([
+				{ txHash, outputIndex: 0 },
+				{ txHash, outputIndex: 1 }
+			])
+
+			expect(result).toHaveLength(2)
+			expect(result[0].input).toEqual({ txHash, outputIndex: 0 })
+			expect(result[0].output.scriptRef).toEqual({ scriptCbor: '4e4d01000033222220051200120011', version: 'V3' })
+			expect(result[0].output.scriptHash).toBe(scriptHash)
+			expect(result[1].output.scriptRef).toBeUndefined()
+			// one request per transaction, not per output
+			expect(mockGet.mock.calls.filter(c => c[0] === `/txs/${txHash}/utxos`)).toHaveLength(1)
+		})
+
+		it('leaves scriptRef empty for native (timelock) reference scripts', async () => {
+			routeGet({
+				[`/txs/${txHash}/utxos`]: txUtxos,
+				[`/scripts/${scriptHash}`]: { script_hash: scriptHash, type: 'timelock' }
+			})
+
+			const [utxo] = await new BlockfrostProvider(mockConfig).fetcher.fetchUTxOsByRef!([{ txHash, outputIndex: 0 }])
+
+			expect(utxo.output.scriptRef).toBeUndefined()
+			expect(utxo.output.scriptHash).toBe(scriptHash)
+		})
+
+		it('omits unknown transactions and indexes', async () => {
+			routeGet({ [`/txs/${txHash}/utxos`]: txUtxos })
+
+			const result = await new BlockfrostProvider(mockConfig).fetcher.fetchUTxOsByRef!([
+				{ txHash, outputIndex: 7 },
+				{ txHash: 'cc'.repeat(32), outputIndex: 0 }
+			])
+
+			expect(result).toEqual([])
+		})
+
+		it('throws on provider failures instead of returning []', async () => {
+			routeGet({ [`/txs/${txHash}/utxos`]: { response: { status: 500 } } })
+
+			await expect(
+				new BlockfrostProvider(mockConfig).fetcher.fetchUTxOsByRef!([{ txHash, outputIndex: 0 }])
+			).rejects.toThrow(/fetchUTxOsByRef failed: 500/)
+		})
+	})
+
 	describe('submitter.submitTx', () => {
 		it('should submit transaction successfully (200)', async () => {
 			const txHash = 'f7867871ba75ce5e3c513d1279812556938a281e6098bd1e848b61c31144be98'

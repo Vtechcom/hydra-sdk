@@ -112,6 +112,22 @@ describe('Converter', () => {
 			])
 		})
 
+		it('maps a Plutus referenceScript to scriptRef and skips native scripts', () => {
+			const withScript = (type: string, cborHex: string) => ({
+				...emptyUTxOObjectValue,
+				address: OTHER_ADDRESS,
+				value: { lovelace: 1 },
+				referenceScript: { scriptLanguage: '', script: { type, description: '', cborHex } }
+			})
+			const [plutus, native] = convertUTxOObjectToUTxO({
+				[`${TX_A}#0`]: withScript('PlutusScriptV3', '4e4d01000033222220051200120011'),
+				[`${TX_A}#1`]: withScript('SimpleScript', '8200581c' + 'a'.repeat(56))
+			} as UTxOObject)
+
+			expect(plutus.output.scriptRef).toEqual({ scriptCbor: '4e4d01000033222220051200120011', version: 'V3' })
+			expect(native.output.scriptRef).toBeUndefined()
+		})
+
 		it('defaults missing lovelace to 0 and skips keys without a valid #index', () => {
 			const entry = { ...emptyUTxOObjectValue, address: OTHER_ADDRESS, value: {} }
 			const result = convertUTxOObjectToUTxO({

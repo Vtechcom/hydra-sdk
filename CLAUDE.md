@@ -62,7 +62,7 @@ packages/
 apps/
   playground/            # Nuxt 3 + Vue 3 interactive demo
   nodejs-playground/     # Node.js integration tests (Jest)
-  docs-v2/               # Nuxt 4 + Nuxt UI docs site (EN) — the live docs, hydrasdk.com
+  docs-v2/               # Nuxt 4 + Nuxt UI docs site (EN/VI/JA) — the live docs, hydrasdk.com
   docs/                  # DEPRECATED Nuxt Content docs site (EN/VI/JA) — superseded by docs-v2
 ```
 
@@ -109,8 +109,10 @@ Each SDK package uses `tsup` to emit ESM + CJS. `turbo run build` respects the `
 
 `apps/docs-v2` is the documentation. Write there.
 
-- Content lives in `apps/docs-v2/content/en/**` and is **English only** — the site is not translated, so there is nothing to keep in sync.
-- Release notes go in `apps/docs-v2/content/en/5.resources/1.changelog.md`, newest entry first, and the `(Latest)` marker moves to it.
+- Content lives in `apps/docs-v2/content/{en,vi,ja}/**`. Every change must land in **all three locales**.
+- Guides, concepts and the changelog are translated: write the English text in `en/`, and the Vietnamese and Japanese translations in `vi/` and `ja/`. Code samples stay identical.
+- API reference pages (`4.api/**`) are kept in English in all three locales: apply the same English edit to `en/`, `vi/` and `ja/`.
+- Release notes go in `5.resources/1.changelog.md` of each locale, newest entry first, and the `(Latest)` marker moves to it.
 - Check available API functions in `sdk-ai-agent/sdk-api-metadata.json` before adding docs.
 
 ### `apps/docs` is deprecated

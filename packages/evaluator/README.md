@@ -28,7 +28,8 @@ const evaluator = await createEvaluator({
 })
 
 const builder = new TxBuilder({ isHydra: true, evaluator })
-const tx = await builder /* … stage inputs/scripts … */.complete()
+const tx = await builder /* … stage inputs/scripts … */
+	.complete()
 // complete() evaluated the scripts, wrote real exUnits into the redeemers,
 // and rebuilt so the fee is correct.
 ```
@@ -41,7 +42,9 @@ import { TimeUtils } from '@hydra-sdk/core'
 
 const evaluator = await createEvaluator({
 	source: fromHydraSnapshot(bridge.snapshotUTxOObject),
-	context: { slotConfig: TimeUtils.buildHydraSlotConfig(bridge.slotZeroTimestamp) }
+	context: {
+		slotConfig: TimeUtils.buildHydraSlotConfig(bridge.slotZeroTimestamp)
+	}
 })
 ```
 
@@ -80,19 +83,19 @@ Everything the evaluation needs is local and explicit. Any transaction input, co
 
 ## Determinism & product claim
 
-**Claim:** deterministic offline evaluation with *pinned context*. Two evaluations of the same transaction with the same context fingerprint (cost models + slot config + engine version) produce the same budgets.
+**Claim:** deterministic offline evaluation with _pinned context_. Two evaluations of the same transaction with the same context fingerprint (cost models + slot config + engine version) produce the same budgets.
 
 **Not claimed (0.x):** `cardano-node` equivalence. That requires a wider differential corpus (V1/V2/V3 × SPEND/MINT × reference script × inline datum × invalid script × validity range × multiple protocol-era cost models) against a declared cardano-node/Ogmios oracle.
 
 ## Compatibility matrix
 
-| Dimension        | V1 support                                  | Notes                                                       |
-| ---------------- | ------------------------------------------- | ---------------------------------------------------------- |
-| Plutus language  | V1, V2, V3                                   | Cost models default to the SDK `DEFAULT_V*_COST_MODEL_LIST` |
-| Redeemer purpose | `SPEND`, `MINT` (remapped by TxBuilder)      | `CERT/REWARD/VOTE/PROPOSE` evaluated but flagged `unmapped` |
-| Protocol era     | Conway (current cost models)                | Pin + differential-test other eras before claiming them    |
-| Engine           | `whisky-evaluator@0.1.1` (primary)          | `scalus@0.17.0` is the conformance oracle (dev only)       |
-| Runtime          | Node, browser/worker                        | Node loads the CJS engine build; browser uses a bundler    |
+| Dimension        | V1 support                                        | Notes                                                       |
+| ---------------- | ------------------------------------------------- | ----------------------------------------------------------- |
+| Plutus language  | V1, V2, V3                                        | Cost models default to the SDK `DEFAULT_V*_COST_MODEL_LIST` |
+| Redeemer purpose | `SPEND`, `MINT`, `REWARD` (remapped by TxBuilder) | `CERT/VOTE/PROPOSE` evaluated but flagged `unmapped`        |
+| Protocol era     | Conway (current cost models)                      | Pin + differential-test other eras before claiming them     |
+| Engine           | `whisky-evaluator@0.1.1` (primary)                | `scalus@0.17.0` is the conformance oracle (dev only)        |
+| Runtime          | Node, browser/worker                              | Node loads the CJS engine build; browser uses a bundler     |
 
 ## Engine provenance & release gates
 

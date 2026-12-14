@@ -287,6 +287,45 @@ describe('OgmiosProvider', () => {
 		})
 	})
 
+	describe('fetcher.fetchUTxOsByRef', () => {
+		it('queries by output reference and maps reference scripts', async () => {
+			mockPost.mockResolvedValueOnce({
+				data: {
+					result: [
+						{
+							...mockUtxoResponse.result[0],
+							script: { language: 'plutus:v2', cbor: '4e4d01000033222220051200120011' }
+						}
+					]
+				}
+			})
+
+			const [utxo] = await new OgmiosProvider(mockConfig).fetcher.fetchUTxOsByRef!([
+				{ txHash: mockUtxoResponse.result[0].transaction.id, outputIndex: 0 }
+			])
+
+			const body = JSON.parse(mockPost.mock.calls[0][1])
+			expect(body.method).toBe('queryLedgerState/utxo')
+			expect(body.params).toEqual({
+				outputReferences: [{ transaction: { id: mockUtxoResponse.result[0].transaction.id }, index: 0 }]
+			})
+			expect(utxo.output.scriptRef).toEqual({ scriptCbor: '4e4d01000033222220051200120011', version: 'V2' })
+		})
+
+		it('returns [] without a request for an empty list', async () => {
+			expect(await new OgmiosProvider(mockConfig).fetcher.fetchUTxOsByRef!([])).toEqual([])
+			expect(mockPost).not.toHaveBeenCalled()
+		})
+
+		it('throws on a JSON-RPC error', async () => {
+			mockPost.mockResolvedValueOnce({ data: { error: { code: -32602, message: 'bad params' } } })
+
+			await expect(
+				new OgmiosProvider(mockConfig).fetcher.fetchUTxOsByRef!([{ txHash: 'aa'.repeat(32), outputIndex: 0 }])
+			).rejects.toMatchObject({ message: 'bad params' })
+		})
+	})
+
 	describe('submitter.submitTx', () => {
 		it('should submit transaction successfully', async () => {
 			const txHash = 'f7867871ba75ce5e3c513d1279812556938a281e6098bd1e848b61c31144be98'

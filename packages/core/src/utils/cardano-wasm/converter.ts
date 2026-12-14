@@ -164,13 +164,26 @@ export const convertUTxOObjectToUTxOWithOptions = (
 				datum: undefined,
 				datumHash: utxo.datumhash,
 				inlineDatum,
-				scriptRef: undefined,
+				scriptRef: toScriptRef(utxo.referenceScript),
 				scriptHash: undefined
 			}
 		})
 	}
 
 	return result
+}
+
+const REFERENCE_SCRIPT_VERSIONS: Record<string, 'V1' | 'V2' | 'V3'> = {
+	PlutusScriptV1: 'V1',
+	PlutusScriptV2: 'V2',
+	PlutusScriptV3: 'V3'
+}
+
+/** Map a Hydra / cardano-cli `referenceScript` to `TxOutput.scriptRef`. Native scripts are skipped. */
+const toScriptRef = (referenceScript: UTxOObjectValue['referenceScript'] | undefined): TxOutput['scriptRef'] => {
+	const version = referenceScript ? REFERENCE_SCRIPT_VERSIONS[referenceScript.script?.type] : undefined
+	if (!referenceScript || !version || !referenceScript.script.cborHex) return undefined
+	return { scriptCbor: referenceScript.script.cborHex, version }
 }
 
 export const convertTxOutputToWasm = (output: TxOutput): CardanoWASM.TransactionOutput => {

@@ -1,15 +1,9 @@
 import chalk from 'chalk'
-import {
-	DecommitApproved,
-	HydraCommand,
-	HydraHeadStatus,
-	HydraHeadTag,
-	type SyncedStatus
-} from './types/payload.type'
+import { DecommitApproved, HydraCommand, HydraHeadStatus, HydraHeadTag, type SyncedStatus } from './types/payload.type'
 import type { SubmitL2TxResponse, SubmitTxBody } from './types/submit-tx.type'
 import type { CommitBody, PendingDeposit } from './types/commit.type'
 import { toProtocol, type RawProtocolParameters } from './types/protocol-parameters.type'
-import { Converter, Protocol, TimeUtils, TxHash, UTxO, UTxOObject } from '@hydra-sdk/core'
+import { Converter, IFetcher, OutRef, Protocol, TimeUtils, TxHash, UTxO, UTxOObject } from '@hydra-sdk/core'
 import { Transaction } from './types/transaction.type'
 import { HydraConnector } from './types/hydra-connector.type'
 import { CHAIN_TIMEOUT_MS, WebsocketConnector } from './connector/websocket'
@@ -86,6 +80,15 @@ export type IHydraBridge = {
 	 * Returns an empty Map when the address exists in the head but has no UTxOs.
 	 */
 	getAddressBalance(address: string): Map<string, bigint> | null
+
+	/** UTxOs of the current snapshot matching the given output references. Missing ones are omitted. */
+	queryUTxOsByRef(refs: OutRef[]): Promise<UTxO[]>
+
+	/**
+	 * The head snapshot as an {@link IFetcher}, for `new TxBuilder({ isHydra: true, fetcher: bridge.asFetcher() })`.
+	 * Lets the builder resolve reference scripts that live in the head.
+	 */
+	asFetcher(): IFetcher
 
 	commands: {
 		init: () => void
@@ -256,8 +259,7 @@ export class HydraBridge implements IHydraBridge {
 		const slotConfig = TimeUtils.buildHydraSlotConfig(atUnixMs, { zeroSlot: slot })
 		this.slotZeroTimestamp = TimeUtils.slotToBeginUnixTime(0, slotConfig)
 		this.slotZeroIsExact = exact
-		this.verbose &&
-			log(chalk.gray(`slotZeroTimestamp set (${exact ? 'exact' : 'approx'}):`), this.slotZeroTimestamp)
+		this.verbose && log(chalk.gray(`slotZeroTimestamp set (${exact ? 'exact' : 'approx'}):`), this.slotZeroTimestamp)
 	}
 
 	// ---------------------------------------------------------------------------
@@ -575,10 +577,7 @@ export class HydraBridge implements IHydraBridge {
 					if (payload.tag === HydraHeadTag.HeadIsOpen) return { resolve: true }
 					// The node refuses Init while out of sync — fail fast rather than
 					// burning every retry against a node that cannot accept it.
-					if (
-						payload.tag === HydraHeadTag.RejectedInputBecauseUnsynced &&
-						payload.clientInput?.tag === HydraCommand.Init
-					) {
+					if (payload.tag === HydraHeadTag.RejectedInputBecauseUnsynced && payload.clientInput?.tag === HydraCommand.Init) {
 						return {
 							reject: new Error(`Init rejected: node is out of sync with the chain (drift ${payload.drift}s)`)
 						}
@@ -675,5 +674,44 @@ export class HydraBridge implements IHydraBridge {
 		await this.querySnapshotUtxo()
 		const utxoObj = this.addressUtxoIndex.get(address) ?? {}
 		return Converter.convertUTxOObjectToUTxO(utxoObj)
+	}
+
+	/**
+	 * Returns the UTxOs of the current snapshot that match the given output references.
+	 * References not in the snapshot are omitted. Reference scripts are returned as
+	 * `output.scriptRef`. Falls back to an HTTP snapshot query only on cold start.
+	 */
+	public async queryUTxOsByRef(refs: OutRef[]): Promise<UTxO[]> {
+		let snapshot = this.snapshotUTxOObject
+		if (this.addressUtxoIndex.size === 0) {
+			const queried = await this.querySnapshotUtxo()
+			snapshot = this.addressUtxoIndex.size > 0 ? this.snapshotUTxOObject : queried
+		}
+		const subset = {} as UTxOObject
+		for (const ref of refs) {
+			const key = `${ref.txHash}#${ref.outputIndex}` as TxHash
+			const value = snapshot?.[key]
+			if (value) subset[key] = value
+		}
+		return Converter.convertUTxOObjectToUTxO(subset)
+	}
+
+	/**
+	 * Expose the head snapshot as an {@link IFetcher}, so a `TxBuilder` used inside the
+	 * head can resolve reference scripts (CIP-33) without an L1 provider.
+	 *
+	 * @example
+	 * ```ts
+	 * const txBuilder = new TxBuilder({ isHydra: true, params, fetcher: bridge.asFetcher() })
+	 * ```
+	 */
+	public asFetcher(): IFetcher {
+		return {
+			fetchAddressUTxOs: async (address: string, asset?: string) => {
+				const utxos = await this.queryAddressUTxO(address)
+				return asset ? utxos.filter(u => u.output.amount.some(a => a.unit === asset)) : utxos
+			},
+			fetchUTxOsByRef: refs => this.queryUTxOsByRef(refs)
+		}
 	}
 }

@@ -24,6 +24,39 @@ export function applyParamsToScript(plutusScript: string, params: Uint8Array<Arr
 }
 
 /**
+ * Normalize a Plutus script CBOR hex to the double-CBOR form CSL expects
+ * (`PlutusScript.from_hex*`), i.e. the `cborHex` of a cardano-cli text envelope.
+ *
+ * Accepts the raw flat bytes, the single-wrapped form (Aiken `compiledCode`,
+ * Blockfrost `/scripts/{hash}/cbor`, Ogmios `script.cbor`) or the double-wrapped
+ * form (cardano-cli, Hydra snapshot `referenceScript.cborHex`).
+ */
+export function normalizePlutusScriptCbor(scriptCbor: string): string {
+	return applyDoubleCborEncoding(scriptCbor)
+}
+
+/**
+ * Size in bytes of a Plutus script as the ledger counts it for the Conway
+ * reference-script fee (`minFeeRefScriptCostPerByte`): the length of the
+ * serialized script without the outer CBOR bytestring (`PlutusScript.bytes()`).
+ *
+ * Any wrapping accepted by {@link normalizePlutusScriptCbor} gives the same size.
+ *
+ * @example
+ * ```ts
+ * const size = PlutusUtils.getScriptSize(utxo.output.scriptRef.scriptCbor)
+ * ```
+ */
+export function getScriptSize(scriptCbor: string): number {
+	const script = CardanoWASM.PlutusScript.from_hex(normalizePlutusScriptCbor(scriptCbor))
+	try {
+		return script.bytes().length
+	} finally {
+		script.free()
+	}
+}
+
+/**
  * Returns the script hash of a minting policy script in `hex`
  */
 export function mintingPolicyToId(mintingPolicy: MintingPolicy): string {

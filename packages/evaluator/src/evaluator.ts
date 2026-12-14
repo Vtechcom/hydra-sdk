@@ -26,7 +26,7 @@ import type {
 } from './types'
 
 /** Tags the TxBuilder currently remaps back onto redeemers. */
-const MAPPED_TAGS = new Set(['SPEND', 'MINT'])
+const MAPPED_TAGS = new Set(['SPEND', 'MINT', 'REWARD'])
 
 /**
  * Offline, transaction-level Plutus evaluator implementing `IEvaluator`.
@@ -136,7 +136,7 @@ export class OfflineEvaluator implements IEvaluator {
 			index: result.index,
 			budget: result.budget,
 			logs: result.logs,
-			// CERT/REWARD/VOTE/PROPOSE are evaluated but the TxBuilder does not remap
+			// CERT/VOTE/PROPOSE are evaluated but the TxBuilder does not remap
 			// them yet — surfaced, never silently dropped.
 			unmapped: MAPPED_TAGS.has(result.tag) ? undefined : true
 		}))
